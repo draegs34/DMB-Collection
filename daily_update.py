@@ -633,6 +633,23 @@ def scrape_attended():
 
 # ── Plex map ─────────────────────────────────────────────────────────────────
 
+PLEX_SCAN_WAIT = 300      # seconds to let Plex finish scanning new recordings
+
+def scan_plex_library():
+    """Ask Plex to scan the Music library, then wait so new recordings get Plex links today."""
+    if not PLEX_TOKEN or not HAS_NET:
+        return
+    print(f"\n🔄 New recordings found — asking Plex to scan the library…")
+    try:
+        r = requests.get(f"{PLEX_URL}/library/sections/{PLEX_LIBRARY_ID}/refresh",
+                         headers={"X-Plex-Token": PLEX_TOKEN}, timeout=30)
+        r.raise_for_status()
+    except Exception as e:
+        print(f"⚠  Couldn't start a Plex scan ({e}) — new recordings will link once Plex scans on its own")
+        return
+    print(f"  Waiting {PLEX_SCAN_WAIT // 60} minutes for the scan…", flush=True)
+    time.sleep(PLEX_SCAN_WAIT)
+
 def get_plex_map():
     """Return {folder_name: plex_web_url} for all albums in Music library.
     Keys on the show folder name (parent dir of each track file) so it matches
@@ -798,6 +815,8 @@ def main():
         )
 
     # ── Inject live Plex map (slice replacement so it refreshes every run) ──
+    if new_shows:
+        scan_plex_library()                  # make sure Plex has the new folders first
     print(f"\n🎧 Querying Plex…")
     plex_map = get_plex_map()
     pm_marker = 'const PLEX_MAP='
