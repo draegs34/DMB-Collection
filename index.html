@@ -754,7 +754,9 @@ document.getElementById('browseCount').textContent=SHOWS.length.toLocaleString()
 document.getElementById('gapsCount').textContent=GAPS.length.toLocaleString();
 
 // Selects
-const years=[...new Set(SHOWS.map(s=>s[1]).filter(Boolean))].sort();
+// Year of the show itself (from its date); falls back to the year folder if the date is unknown
+function showYear(s){return /^\d{4}/.test(s[0]||'')?s[0].slice(0,4):s[1];}
+const years=[...new Set(SHOWS.map(showYear).filter(Boolean))].sort();
 const fmts=[...new Set(SHOWS.map(s=>s[2]).filter(Boolean))].sort();
 const srcs=[...new Set(SHOWS.map(s=>s[4]).filter(Boolean))].sort();
 // Multi-select dropdowns (stand in for the old <select>s; .value still works for other code)
@@ -1005,8 +1007,8 @@ function getFiltered(){
   const plexOnly=document.getElementById('plexOnly').checked;
   const attOnly=document.getElementById('attOnly').checked;
   return SHOWS.filter(s=>{
-    if(yrs.size&&!yrs.has(s[1]))return false;
-    if(!yrs.size&&eraYearFilter&&!eraYearFilter.has(s[1]))return false;
+    if(yrs.size&&!yrs.has(showYear(s)))return false;
+    if(!yrs.size&&eraYearFilter&&!eraYearFilter.has(showYear(s)))return false;
     if(fmtz.size&&!fmtz.has(s[2]))return false;
     if(bitDepthFilter&&(s[2]!=='FLAC'||s[3]!==bitDepthFilter))return false;
     if(srcz.size&&!srcz.has(s[4]))return false;
