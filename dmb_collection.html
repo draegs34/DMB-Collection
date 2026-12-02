@@ -312,6 +312,8 @@ body.dark .ver-footer{color:#444!important}
 }
 .notif-new   { background:#1a3050; border:1px solid #2d5a8a; color:#c8dff5; }
 .notif-gap   { background:#1D4A2E; border:1px solid #2d7a4a; color:#c0e8cc; }
+.notif-removed { background:#4a1f22; border:1px solid #8a3d42; color:#f3d3d5; }
+body.dark .notif-removed { background:#3a1416; border-color:#6a2c30; }
 body.dark .notif-new { background:#0d2040; border-color:#1e4070; }
 body.dark .notif-gap { background:#0d3020; border-color:#1a5030; }
 .notif-icon  { font-size:20px; line-height:1.1; flex-shrink:0; }
@@ -1700,7 +1702,17 @@ function toggleDark() {
   var newShows = SHOWS.filter(function(s){
     return !prevSet.has(s[11]) && !dismissed.has(s[11]);
   });
-  if (!newShows.length) return;
+
+  // Removed = there last visit, gone now (counted, so duplicate cleanups show too)
+  var cnt = function(arr){ var m = {}; arr.forEach(function(f){ m[f] = (m[f] || 0) + 1; }); return m; };
+  var prevCnt = cnt(prevFolders), curCnt = cnt(currentFolders);
+  var removedShows = [], dupesCleaned = 0;
+  Object.keys(prevCnt).forEach(function(f){
+    var drop = prevCnt[f] - (curCnt[f] || 0);
+    if (drop <= 0) return;
+    if (curCnt[f]) dupesCleaned += drop; else removedShows.push(f);
+  });
+  if (!newShows.length && !removedShows.length && !dupesCleaned) return;
 
   // Which dates had recordings last visit?
   var prevDateSet = new Set();
@@ -1742,11 +1754,44 @@ function toggleDark() {
     container.appendChild(notif);
   });
 
+  // Removal toasts
+  function removalToast(tag, date, info) {
+    var notif = document.createElement('div');
+    notif.className = 'notif notif-removed';
+    notif.innerHTML =
+      '<span class="notif-icon">🗑️</span>' +
+      '<div class="notif-body">' +
+        '<div class="notif-tag">' + tag + '</div>' +
+        '<div class="notif-date">' + date + '</div>' +
+        '<div class="notif-info">' + info + '</div>' +
+      '</div>' +
+      '<button class="notif-close" title="Dismiss">✕</button>';
+    notif.querySelector('.notif-close').addEventListener('click', function(){ dismissNotif(notif); });
+    container.appendChild(notif);
+  }
+  var esc = function(t){ return String(t).replace(/[&<>"]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); };
+  if (removedShows.length > 5) {
+    removalToast('Recordings removed', removedShows.length + ' recordings', 'Folders no longer on the drive');
+  } else {
+    removedShows.forEach(function(folder){
+      var m = folder.match(/((?:19|20)\d{2})[-.](\d{2})[-.](\d{2})/);
+      var date = m ? m[1] + '-' + m[2] + '-' + m[3] : 'Recording';
+      var alm = m && ALMANAC[date];
+      var where = alm ? (alm.venue || '') + (alm.city ? (alm.venue ? ' · ' : '') + alm.city : '') : '';
+      removalToast('Recording removed', esc(date), esc(where ? where + ' — ' + folder : folder));
+    });
+  }
+  if (dupesCleaned) {
+    removalToast('Duplicates cleaned up', dupesCleaned + ' duplicate entr' + (dupesCleaned === 1 ? 'y' : 'ies'),
+                 'Recordings that were listed more than once');
+  }
+
   // Header: count + dismiss all button
+  var total = newShows.length + (removedShows.length > 5 ? 1 : removedShows.length) + (dupesCleaned ? 1 : 0);
   var header = document.createElement('div');
   header.className = 'notif-header';
   header.innerHTML =
-    '<span class="notif-count">' + newShows.length + ' notification' + (newShows.length > 1 ? 's' : '') + '</span>' +
+    '<span class="notif-count">' + total + ' notification' + (total > 1 ? 's' : '') + '</span>' +
     '<button class="notif-clear-all" onclick="dismissAllNotifs()">Dismiss all</button>';
   container.insertBefore(header, container.firstChild);
 
@@ -1777,7 +1822,7 @@ function dismissNotif(notif) {
     notif.remove();
     try {
       var d = JSON.parse(localStorage.getItem('dmb-dismissed-notifs') || '[]');
-      d.push(folder);
+      if (folder) d.push(folder);
       localStorage.setItem('dmb-dismissed-notifs', JSON.stringify(d));
     } catch(e) {}
     var c = document.getElementById('notif-container');

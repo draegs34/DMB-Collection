@@ -294,6 +294,51 @@ def extract_almanac(html):
 
 # ── Part 2: Scan CURRENT_YEAR recording folder ────────────────────────────────
 
+MAX_REMOVALS = 25   # more than this in one run means something's wrong (drive half-mounted?)
+
+def drop_deleted_recordings(shows):
+    """Remove page entries whose recording folder is no longer on the drive."""
+    from collections import Counter
+    if not COLLECTION_ROOT.exists():
+        return shows, []
+    pairs, names = set(), Counter()
+    for year_dir in COLLECTION_ROOT.iterdir():
+        if year_dir.is_dir():
+            for d in year_dir.iterdir():
+                if d.is_dir():
+                    pairs.add((year_dir.name, d.name))
+                    names[d.name] += 1
+    if sum(names.values()) < len(shows) * 0.8:
+        print(f"⚠  Only {sum(names.values()):,} recording folders found on the drive — skipping cleanup")
+        return shows, []
+    keep_flags = [False] * len(shows)
+    left = Counter(names)
+    for i, s in enumerate(shows):                      # exact match: same year folder + name
+        if (s[1], s[11]) in pairs and left[s[11]] > 0:
+            keep_flags[i] = True
+            left[s[11]] -= 1
+    for i, s in enumerate(shows):                      # then any remaining folder with that name
+        if not keep_flags[i] and left[s[11]] > 0:
+            keep_flags[i] = True
+            left[s[11]] -= 1
+    removed = [s for s, k in zip(shows, keep_flags) if not k]
+    if not removed:
+        return shows, []
+    gone  = [s for s in removed if names[s[11]] == 0]      # folder vanished from the drive
+    dupes = [s for s in removed if names[s[11]] > 0]       # extra page entries for a folder that's still there
+    if len(gone) > MAX_REMOVALS:
+        print(f"⚠  {len(gone)} recordings look deleted — more than {MAX_REMOVALS}, so none were removed. Check the drive.")
+        gone_ids = {id(s) for s in gone}
+        keep_flags = [k or id(s) in gone_ids for s, k in zip(shows, keep_flags)]
+        removed = dupes
+    for s in gone if len(gone) <= MAX_REMOVALS else []:
+        print(f"  − {s[11]}  (folder no longer on the drive)")
+    if dupes:
+        print(f"  − {len(dupes)} duplicate page entr{'y' if len(dupes) == 1 else 'ies'} for folders listed more than once")
+    if removed:
+        print(f"  → {len(removed)} entr{'y' if len(removed) == 1 else 'ies'} removed from the page")
+    return [s for s, k in zip(shows, keep_flags) if k], removed
+
 def scan_year(year_str, existing_folders, known_dates=None):
     """Return new SHOWS-format entries for recording folders not yet in the HTML."""
     year_dir = COLLECTION_ROOT / year_str
@@ -639,7 +684,7 @@ def scan_plex_library():
     """Ask Plex to scan the Music library, then wait so new recordings get Plex links today."""
     if not PLEX_TOKEN or not HAS_NET:
         return
-    print(f"\n🔄 New recordings found — asking Plex to scan the library…")
+    print(f"\n🔄 Recordings added or removed — asking Plex to scan the library…")
     try:
         r = requests.get(f"{PLEX_URL}/library/sections/{PLEX_LIBRARY_ID}/refresh",
                          headers={"X-Plex-Token": PLEX_TOKEN}, timeout=30)
@@ -762,6 +807,7 @@ def main():
         print(f"  → {len(new_shows)} new recording(s) added total")
     else:
         print("  → No new recordings found")
+    shows, removed = drop_deleted_recordings(shows)
 
     # ── Scrape new almanac entries ──
     if USE_DMBALMANAC:
@@ -794,7 +840,7 @@ def main():
 
     # ── Patch and write HTML ──
     run_ts = datetime.now().strftime('%Y-%m-%d %H:%M')
-    data_changed = bool(new_shows or new_alm_count or backfilled)
+    data_changed = bool(new_shows or removed or new_alm_count or backfilled)
 
     # Always patch stats/charts so year chart stays current even on quiet days
     print(f"\n✍  Patching {HTML_FILE.name}…")
@@ -815,8 +861,8 @@ def main():
         )
 
     # ── Inject live Plex map (slice replacement so it refreshes every run) ──
-    if new_shows:
-        scan_plex_library()                  # make sure Plex has the new folders first
+    if new_shows or removed:
+        scan_plex_library()                  # make sure Plex has caught up with the drive first
     print(f"\n🎧 Querying Plex…")
     plex_map = get_plex_map()
     pm_marker = 'const PLEX_MAP='
