@@ -29,6 +29,10 @@ Usage (on the iMac, in the Dashboard Page folder):
         with Ctrl-C and rerun — it picks up where it left off).
   python3 plex_fanart.py --undo plex_fanart_undo_YYYYmmdd-HHMMSS.json
         Put the sunburst covers back.
+  python3 plex_fanart.py --fix-covers [--apply]
+        Redo only shows where the site has a file named as the front cover but
+        a different image was used. Without --apply it saves old | new
+        comparisons to fanart_fix_samples/.
   --dates 2003-12-22,1996-07-04   only these show dates
   --badge                          add the "I WAS THERE" badge to attended shows
   --refresh                        re-read the site's year pages
@@ -138,13 +142,24 @@ def load_index(refresh=False):
 
 
 # ── Images ───────────────────────────────────────────────────────────────────
+def best_image(entry):
+    """Position of the front cover: a file named as one, else the first image."""
+    for i, cands in enumerate(entry["images"]):
+        name = cands[0].rsplit("/", 1)[-1]
+        if re.search(r"cover|front", name, re.I) and not re.search(r"back|rear|inlay|inside|tray", name, re.I):
+            return i
+    return 0
+
+def image_file(date, entry):
+    return IMAGES / (f"{date}_cover.jpg" if best_image(entry) else f"{date}.jpg")
+
 def get_image(date, entry):
-    """First image for the show (usually the front cover), cached."""
+    """The show's front cover, cached."""
     IMAGES.mkdir(parents=True, exist_ok=True)
-    f = IMAGES / f"{date}.jpg"
+    f = image_file(date, entry)
     if f.exists():
         return f.read_bytes()
-    for url in entry["images"][0]:
+    for url in entry["images"][best_image(entry)]:
         r = polite_get(url)
         if r.ok and r.headers.get("content-type", "").startswith("image"):
             f.write_bytes(r.content)
@@ -203,6 +218,7 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--dates")
     ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--fix-covers", action="store_true")
     ap.add_argument("--badge", action="store_true")
     ap.add_argument("--undo", metavar="FILE")
     args = ap.parse_args()
@@ -215,9 +231,13 @@ def main():
             if rec.get("previous"):
                 pt.requests.put(f"{pt.PLEX_URL}/library/metadata/{rec['album']}/poster",
                                 params={"url": rec["previous"], "X-Plex-Token": pt.TOKEN}, timeout=60)
-            (state.get(str(rec["album"])) or {}).pop("fanart", None)
+            st = state.get(str(rec["album"])) or {}
+            st.pop("fanart_pick", None)
+            st.pop("fanart", None)
+            if rec.get("fanart_was"):                             # undoing --fix-covers: back to earlier fan art
+                st["fanart"] = rec["fanart_was"]
         pc.STATE_FILE.write_text(json.dumps(state))
-        print(f"Restored {len(recs)} sunburst cover(s).")
+        print(f"Restored {len(recs)} previous cover(s).")
         return
 
     index = load_index(args.refresh)
@@ -229,13 +249,19 @@ def main():
     by_date = defaultdict(list)
     for a in albums:
         st = state.get(str(a["key"]))
-        if isinstance(st, dict) and not st.get("fanart"):
+        if not isinstance(st, dict):
+            continue
+        if args.fix_covers:
+            if a["date"] in index and best_image(index[a["date"]]) and not st.get("fanart_pick"):
+                by_date[a["date"]].append(a)
+        elif not st.get("fanart"):
             by_date[a["date"]].append(a)
     my_dates = {a["date"] for a in albums}
     have = sorted(d for d in by_date if d in index)
     print(f"\nThe site has art for {len(index):,} show dates.")
     print(f"   {len(my_dates & set(index)):,} of your {len(my_dates):,} show dates have art there.")
-    print(f"   {len(have):,} of them still wear a sunburst cover ({sum(len(by_date[d]) for d in have):,} albums).")
+    what = "have a better front cover available" if args.fix_covers else "still wear a sunburst cover"
+    print(f"   {len(have):,} of them {what} ({sum(len(by_date[d]) for d in have):,} albums).")
     if args.index:
         return
 
@@ -244,11 +270,12 @@ def main():
         have = [d for d in have if d in want]
     if args.limit:
         have = pick_pilot(have, attended, args.limit)
-    mins = len([d for d in have if not (IMAGES / f"{d}.jpg").exists()]) * DELAY / 60
+    mins = len([d for d in have if not image_file(d, index[d]).exists()]) * DELAY / 60
     print(f"\n{len(have):,} show(s) to do — about {mins:.0f} min of polite downloading.\n")
 
     if not args.apply:
-        SAMPLES.mkdir(exist_ok=True)
+        samples = HERE / "fanart_fix_samples" if args.fix_covers else SAMPLES
+        samples.mkdir(exist_ok=True)
     undo, done, skipped = [], 0, []
     undo_file = HERE / f"plex_fanart_undo_{datetime.now():%Y%m%d-%H%M%S}.json"
     try:
@@ -264,7 +291,15 @@ def main():
                 continue
             star = "  ★" if d in attended else ""
             if not args.apply:
-                (SAMPLES / f"{d}.jpg").write_bytes(img)
+                old = IMAGES / f"{d}.jpg"
+                if args.fix_covers and old.exists():              # old | new, side by side
+                    pair = Image.new("RGB", (W * 2 + 40, W), (255, 255, 255))
+                    o = ImageOps.contain(Image.open(old).convert("RGB"), (W, W))
+                    pair.paste(o, ((W - o.width) // 2, (W - o.height) // 2))
+                    pair.paste(Image.open(io.BytesIO(img)), (W + 40, 0))
+                    pair.save(samples / f"{d}.jpg", quality=85)
+                else:
+                    (samples / f"{d}.jpg").write_bytes(img)
                 print(f"  {i:>4}/{len(have)}  {d}  {index[d]['title'][:60]}{star}")
                 continue
             for a in by_date[d]:
@@ -274,8 +309,11 @@ def main():
                 except Exception as e:
                     print(f"⚠  {d} {a['folder'].name}: {e}")
                     continue
-                undo.append({"album": a["key"], "previous": prev})
-                state[str(a["key"])]["fanart"] = d
+                st = state[str(a["key"])]
+                undo.append({"album": a["key"], "previous": prev, "fanart_was": st.get("fanart")})
+                st["fanart"] = d
+                if best_image(index[d]):
+                    st["fanart_pick"] = True
                 done += 1
             print(f"  {i:>4}/{len(have)}  {d}  {len(by_date[d])} album(s){star}")
             if i % 25 == 0:                                       # save progress as we go
@@ -294,7 +332,7 @@ def main():
     if args.apply:
         print(f"\n✅ {done:,} album cover(s) replaced." + (f"  Undo file: {undo_file.name}" if undo else ""))
     else:
-        print(f"\nDRY RUN — previews are in {SAMPLES.name}/ (★ = attended). Nothing changed in Plex.")
+        print(f"\nDRY RUN — previews are in {samples.name}/ (★ = attended). Nothing changed in Plex.")
         print("If they look right, run the same command with --apply.")
 
 
